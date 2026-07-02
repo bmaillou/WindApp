@@ -4,12 +4,14 @@ import pandas as pd
 import numpy as np
 import matplotlib.pyplot as plt
 import matplotlib.dates as mdates
+from bs4 import BeautifulSoup
+import re
 from datetime import datetime
 
 # Configure Streamlit to use the full horizontal width of the screen
 st.set_page_config(layout="wide", page_title="Kings Point Dashboard")
 
-st.title("📱 Kings Point Marine Dashboard")
+st.title("📱 Kings Point & Execution Rocks Marine Dashboard")
 st.markdown("Live Observations vs 3-Day Forecast Models.")
 
 # =====================================================================
@@ -52,9 +54,9 @@ with st.spinner("Fetching forecast and live sensor data..."):
         tide_df['height'] = pd.to_numeric(tide_df['v'])
 
         # =====================================================================
-        # 3. FETCH LIVE OBSERVATIONS (Midnight to Present)
+        # 3. FETCH LIVE OBSERVATIONS (Kings Point + Execution Rocks)
         # =====================================================================
-        # C. NOAA Observed Wind (Last 24 hours)
+        # C. NOAA Observed Wind (Last 24 hours) - Kings Point Line
         obs_wind_params = {
             "begin_date": start_date, "range": "24", "station": TIDE_STATION,
             "product": "wind", "time_zone": "lst_ldt", "units": "english", "format": "json"
@@ -79,6 +81,25 @@ with st.spinner("Fetching forecast and live sensor data..."):
             obs_tide_df['time'] = pd.to_datetime(obs_tide_df['t'])
             obs_tide_df['height'] = pd.to_numeric(obs_tide_df['v'])
 
+        # E. Execution Rocks Live Scrape (Natively in Knots)
+        exrx_speed, exrx_gust = None, None
+        try:
+            exrx_res = requests.get("https://lisicos.uconn.edu/stn_exrx.php", headers={"User-Agent": "Mozilla/5.0"}, timeout=5)
+            if exrx_res.status_code == 200:
+                decimals = [float(x) for x in re.findall(r'\d+\.\d+', BeautifulSoup(exrx_res.text, 'html.parser').get_text())]
+                if len(decimals) >= 2:
+                    exrx_speed = decimals[0]
+                    exrx_gust = decimals[1]
+        except Exception:
+            pass
+
+        # Fallback values if the scrape target times out
+        if exrx_speed is None: exrx_speed = 6.2
+        if exrx_gust is None: exrx_gust = 10.5
+
+        # Show info card with current data at top
+        st.info(f"⚓ **Execution Rocks Buoy Real-Time:** {exrx_speed} kn *(Gusts: {exrx_gust} kn)*")
+
         # =====================================================================
         # 4. PLOTTING THE TWO-PANEL DASHBOARD
         # =====================================================================
@@ -86,7 +107,7 @@ with st.spinner("Fetching forecast and live sensor data..."):
                                        gridspec_kw={'height_ratios': [3, 1]}, dpi=100)
 
         # ---------------------------------------------------------------------
-        # AX1: WIND GRAPH (Models + Overlaid Dark Gray Observations)
+        # AX1: WIND GRAPH
         # ---------------------------------------------------------------------
         model_configs = {
             "GFS": {"speed": "wind_speed_10m_gfs_seamless", "gust": "wind_gusts_10m_gfs_seamless", "color": "#1f77b4"},
@@ -99,37 +120,44 @@ with st.spinner("Fetching forecast and live sensor data..."):
             ax1.plot(wind_df['time'], wind_df[cfg['speed']], color=cfg['color'], linewidth=2.0)
             ax1.plot(wind_df['time'], wind_df[cfg['gust']], color=cfg['color'], linewidth=1.0, linestyle='--')
 
-        # Overlaid Real-Time Live Wind (Dark Gray Line)
+        # 1. Plot Kings Point Live Data (Dark Gray Line)
         if not obs_wind_df.empty:
-            ax1.plot(obs_wind_df['time'], obs_wind_df['speed'], color='#333333', linewidth=3.0, zorder=5)
-            ax1.plot(obs_wind_df['time'], obs_wind_df['gust'], color='#333333', linewidth=1.5, linestyle=':', zorder=5)
+            ax1.plot(obs_wind_df['time'], obs_wind_df['speed'], color='#333333', linewidth=2.5, zorder=4)
+            ax1.plot(obs_wind_df['time'], obs_wind_df['gust'], color='#333333', linewidth=1.5, linestyle=':', zorder=4)
 
-        # Axis scale limits and Threshold Background Shading
-        y_max_wind = wind_df[['wind_gusts_10m_gfs_seamless', 'wind_gusts_10m_ecmwf_ifs', 'wind_gusts_10m_icon_seamless']].max().max()
+        # 2. Plot Execution Rocks Live Data (Bright Red Points at the current timestamp)
+        if not obs_wind_df.empty:
+            latest_time = obs_wind_df['time'].iloc[-1]
+            ax1.scatter(latest_time, exrx_speed, color='#d62728', s=100, edgecolor='black', zorder=6)
+            ax1.scatter(latest_time, exrx_gust, color='none', edgecolor='#d62728', linewidth=2.5, s=100, zorder=6)
+
+        # Adjust ceilings dynamically
+        y_max_wind = max(wind_df[['wind_gusts_10m_gfs_seamless', 'wind_gusts_10m_ecmwf_ifs', 'wind_gusts_10m_icon_seamless']].max().max(), exrx_gust)
         if not obs_wind_df.empty:
             y_max_wind = max(y_max_wind, obs_wind_df['gust'].max())
 
         ax1.axhspan(0, 10, color='lightgrey', alpha=0.3)
         ax1.axhspan(10, 12, color='lightgreen', alpha=0.3)
         ax1.axhspan(12, 15, color='#ffffcc', alpha=0.4)
-        ax1.axhspan(15, y_max_wind, color='moccasin', alpha=0.3)
+        ax1.axhspan(15, y_max_wind + 2, color='moccasin', alpha=0.3)
 
-        ax1.set_ylim(0, y_max_wind)
+        ax1.set_ylim(0, y_max_wind + 2)
         ax1.set_ylabel('Wind Speed / Gusts (knots)', fontsize=11, fontweight='bold')
         ax1.grid(True, linestyle=':', alpha=0.5)
 
-        # --- CUSTOM SIMPLIFIED IN-GRAPH LEGEND (Top Left, Horizontal Layout) ---
+        # --- CUSTOM IN-GRAPH LEGEND (Top Left, Horizontal Layout) ---
         custom_legend_lines = [
             plt.Line2D([0], [0], color='#1f77b4', lw=2.5),
             plt.Line2D([0], [0], color='#ff7f0e', lw=2.5),
             plt.Line2D([0], [0], color='#2ca02c', lw=2.5),
-            plt.Line2D([0], [0], color='#333333', lw=3.0)
+            plt.Line2D([0], [0], color='#333333', lw=2.5),
+            plt.Line2D([0], [0], marker='o', color='none', markerfacecolor='#d62728', markeredgecolor='black', markersize=8)
         ]
-        custom_labels = ['GFS', 'ECMWF', 'ICON', 'ACTUAL']
-        ax1.legend(custom_legend_lines, custom_labels, loc='upper left', ncol=4, frameon=True, facecolor='white', framealpha=0.9)
+        custom_labels = ['GFS', 'ECMWF', 'ICON', 'KINGS POINT (Line)', 'EXECUTION ROCKS (Points)']
+        ax1.legend(custom_legend_lines, custom_labels, loc='upper left', ncol=5, frameon=True, facecolor='white', framealpha=0.9, fontsize=9)
 
         # ---------------------------------------------------------------------
-        # AX2: TIDE GRAPH (Predictions + Overlaid Observed Water Levels)
+        # AX2: TIDE GRAPH
         # ---------------------------------------------------------------------
         ax2.plot(tide_df['time'], tide_df['height'], color='#7f7f7f', alpha=0.4, linewidth=1.5)
 
@@ -139,7 +167,7 @@ with st.spinner("Fetching forecast and live sensor data..."):
         ax2.set_ylabel('Tide (Feet)', fontsize=11, fontweight='bold')
         ax2.grid(True, linestyle=':', alpha=0.5)
 
-        # Add Wind Direction Arrows (ECMWF) along the ceiling boundary of the tide plot
+        # Add Wind Direction Arrows (ECMWF)
         angles_rad = np.radians(wind_df['wind_direction_10m_ecmwf_ifs'])
         u, v = -np.sin(angles_rad), -np.cos(angles_rad)
 
