@@ -73,6 +73,7 @@ def get_execution_rocks_ocr_data():
                 results[name] = " ".join(ocr_result).strip() if ocr_result else "N/A"
 
         time_str = results.get('last_update')
+        # Clean out confusing timezone codes dynamically
         time_str_clean = re.sub(r'\s*(EDT|EST|DST|AST|PST|PDT)\s*[,]?\s*', ' ', time_str)
         ocr_datetime = pd.to_datetime(time_str_clean.strip()).to_pydatetime()
         
@@ -95,18 +96,24 @@ with st.spinner("Initializing AI Reader & Fetching Sensor Data..."):
     if exrx_speed is not None and exrx_gust is not None and exrx_time is not None:
         st.info(f"⚓ **Execution Rocks Buoy Real-Time (OCR):** {exrx_speed} kn *(Gusts: {exrx_gust} kn)* at {exrx_time.strftime('%I:%M %p')}")
     else:
-        st.warning("⚠️ **Execution Rocks Unavailable:** The OCR pipeline could not read the live image telemetry. Points have been hidden to prevent inaccurate data.")
+        st.warning("⚠️ **Execution Rocks Unavailable:** The OCR pipeline could not match the live image timestamp formatting. Points hidden to protect chart accuracy.")
 
     # 2. Grab Forecasts and Tides
     try:
         wind_url = "https://api.open-meteo.com/v1/forecast"
         wind_params = {
             "latitude": LAT, "longitude": LON,
-            "hourly": ["wind_speed_10m", "wind_gusts_10m", "wind_direction_10m"],
-            "models": ["gfs_seamless", "ecmwf_ifs", "icon_seamless"],
+            # FIXED: Strings instead of lists to satisfy the Open-Meteo URL standards
+            "hourly": "wind_speed_10m,wind_gusts_10m,wind_direction_10m",
+            "models": "gfs_seamless,ecmwf_ifs,icon_seamless",
             "wind_speed_unit": "kn", "forecast_days": 3, "timezone": "auto"
         }
         wind_res = requests.get(wind_url, params=wind_params)
+        
+        # FIXED: Catch rejection states before attempting data framework lookups
+        if wind_res.status_code != 200:
+            raise ValueError(f"Open-Meteo API Error (Status {wind_res.status_code}): {wind_res.text}")
+            
         wind_df = pd.DataFrame(wind_res.json()["hourly"])
         wind_df['time'] = pd.to_datetime(wind_df['time'])
 
@@ -142,7 +149,7 @@ with st.spinner("Initializing AI Reader & Fetching Sensor Data..."):
             obs_tide_df['time'] = pd.to_datetime(obs_tide_df['t'])
             obs_tide_df['height'] = pd.to_numeric(obs_tide_df['v'])
 
-        # 3. Plotting
+        # 3. Plotting Configuration
         fig, (ax1, ax2) = plt.subplots(nrows=2, ncols=1, figsize=(14, 10), sharex=True, 
                                        gridspec_kw={'height_ratios': [3, 1]}, dpi=100)
 
